@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { supabase } from '../utils/supabase'
+import { supabase, isAuthReachable } from '../utils/supabase'
+
+export const SIGN_IN_UNAVAILABLE = 'Sign-in is unavailable right now. Your work is still saved in this browser — try again later.'
 
 const AuthCtx = createContext(null)
 
@@ -20,7 +22,8 @@ export function AuthProvider({ children }) {
     return () => subscription.unsubscribe()
   }, [])
 
-  function signInWithGoogle() {
+  async function signInWithGoogle() {
+    if (!(await isAuthReachable())) return { data: null, error: { message: SIGN_IN_UNAVAILABLE } }
     return supabase.auth.signInWithOAuth({
       provider: 'google',
       options: { redirectTo: window.location.origin },

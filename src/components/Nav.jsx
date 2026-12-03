@@ -18,6 +18,20 @@ export default function Nav() {
   const { user, signInWithGoogle, signOut } = useAuth()
   const landing = pathname === '/'
   const [menuOpen, setMenuOpen] = useState(false)
+  const [signingIn, setSigningIn] = useState(false)
+  const [signInError, setSignInError] = useState(null)
+  useEffect(() => {
+    if (!signInError) return
+    const t = setTimeout(() => setSignInError(null), 8000)
+    return () => clearTimeout(t)
+  }, [signInError])
+
+  async function signIn() {
+    setSignInError(null); setSigningIn(true)
+    const { error } = await signInWithGoogle().catch(e => ({ error: e }))
+    // On success the browser is already leaving for Google; only failures land here
+    if (error) { setSignInError(error.message || 'Sign-in failed. Please try again.'); setSigningIn(false) }
+  }
   useEffect(() => { setMenuOpen(false) }, [pathname])
   const dark = isDark
 
@@ -150,17 +164,29 @@ export default function Nav() {
             }
           </button>
         ) : supabaseEnabled && (
+          <div style={{ position: 'relative' }}>
           <button
-            onClick={signInWithGoogle}
+            onClick={signIn}
+            disabled={signingIn}
             style={{
               padding: '6px 14px', borderRadius: 8, border: 'none', cursor: 'pointer',
               background: dark ? 'rgba(255,255,255,0.10)' : 'var(--bg-tertiary)',
               color: dark ? 'rgba(255,255,255,0.80)' : 'var(--text-primary)',
-              fontSize: 13, fontWeight: 600,
+              fontSize: 13, fontWeight: 600, opacity: signingIn ? 0.6 : 1,
             }}
           >
-            Sign in
+            {signingIn ? 'Signing in…' : 'Sign in'}
           </button>
+          {signInError && (
+            <div role="alert" style={{
+              position: 'absolute', top: 'calc(100% + 10px)', right: 0, width: 260, padding: '10px 12px', borderRadius: 10,
+              background: 'var(--surface)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-md)',
+              fontSize: 12.5, lineHeight: 1.45, color: 'var(--text-primary)', zIndex: 20,
+            }}>
+              {signInError}
+            </div>
+          )}
+          </div>
         )}
 
         <NavLink to="/settings" title="Settings" style={({ isActive }) => ({

@@ -35,7 +35,8 @@ async function tx(store, mode, fn) {
 
 export const listProjects = async () => ((await tx('projects', 'readonly', s => s.getAll())) || []).sort((a, b) => b.updatedAt - a.updatedAt)
 export const getProject = id => tx('projects', 'readonly', s => s.get(id))
-export const saveProject = p => tx('projects', 'readwrite', s => s.put({ ...p, updatedAt: Date.now() }))
+// keepTime: store a project pulled from the Library without marking it as edited here
+export const saveProject = (p, { keepTime = false } = {}) => tx('projects', 'readwrite', s => s.put({ ...p, updatedAt: keepTime && p.updatedAt ? p.updatedAt : Date.now() }))
 export async function deleteProject(p) {
   const keys = [p.sourceKey, ...(p.clips || []).flatMap(c => [c.renderKey, ...Object.values(c.dubs || {}).map(d => d.key)])].filter(Boolean)
   await tx('blobs', 'readwrite', s => { keys.forEach(k => s.delete(k)); return null })

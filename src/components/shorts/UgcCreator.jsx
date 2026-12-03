@@ -5,6 +5,7 @@ import { ugcScripts } from '../../utils/shorts/ai'
 import { makeUgcVideo, estimateUgcCost } from '../../utils/shorts/hf'
 import { hasClaudeKey } from '../../utils/claudeClient'
 import { compressImage } from '../../utils/imageUtils'
+import { useLibrary, useLibraryUrl } from '../../context/library'
 
 const TONES = [['excited', 'Excited'], ['honest', 'Calm & honest'], ['funny', 'Funny'], ['luxury', 'Luxury'], ['educational', 'Educational']]
 const DURATIONS = [[8, '8s'], [10, '10s'], [15, '15s'], [20, '20s'], [30, '30s']]
@@ -32,6 +33,7 @@ export default function UgcCreator() {
   const [error, setError] = useState(null)
   const [history, setHistory] = useState(() => { try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]') } catch { return [] } })
   const productFile = useRef(null)
+  const lib = useLibrary()
   const actorFile = useRef(null)
 
   useEffect(() => { try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, 30))) } catch {} }, [history])
@@ -79,7 +81,9 @@ export default function UgcCreator() {
         duration, quality, onProgress: setGen,
       })
       if (!url) throw new Error('No video came back from Higgsfield')
-      setHistory(h => [{ id: Date.now(), url, title: product.name || 'UGC video', script: s.lines, actor: actor?.name || '', at: Date.now() }, ...h])
+      const entry = { id: Date.now(), url, title: product.name || 'UGC video', script: s.lines, actor: actor?.name || '', at: Date.now() }
+      setHistory(h => [entry, ...h])
+      lib.syncUgc(entry) // saved to the account; Higgsfield links don't last forever
     } catch (e) { setError(e.message) } finally { setGen(null) }
   }
 
@@ -188,19 +192,31 @@ export default function UgcCreator() {
           <Label>Your UGC videos</Label>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 14 }}>
             {history.map(h => (
-              <Card key={h.id} style={{ padding: 10 }}>
-                <video src={h.url} controls playsInline style={{ width: '100%', aspectRatio: '9/16', objectFit: 'cover', borderRadius: 10, background: '#000' }} />
-                <div style={{ fontSize: 13, fontWeight: 700, margin: '8px 2px 6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{h.title}</div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <Btn size="sm" kind="secondary" onClick={() => downloadUrl(h.url, `${slug(h.title)}-ugc.mp4`)}>Download</Btn>
-                  <CopyBtn text={h.script} label="Script" kind="ghost" />
-                  <button onClick={() => setHistory(arr => arr.filter(x => x.id !== h.id))} title="Remove" style={{ marginLeft: 'auto', background: 'none', border: 'none', color: 'var(--text-tertiary)', cursor: 'pointer' }}>×</button>
-                </div>
-              </Card>
+              <UgcCard key={h.id} h={h} onRemove={() => {
+                if (lib.enabled && !confirm(`Delete "${h.title}" from this browser and your Library?`)) return
+                setHistory(arr => arr.filter(x => x.id !== h.id))
+                if (lib.enabled) lib.remove(`ugc:${h.id}`)
+              }} />
             ))}
           </div>
         </div>
       )}
     </div>
+  )
+}
+
+// Plays the account copy when there is one — the Higgsfield link may have expired
+function UgcCard({ h, onRemove }) {
+  const url = useLibraryUrl(`ugc:${h.id}`, h.url)
+  return (
+    <Card style={{ padding: 10 }}>
+      <video src={url} controls playsInline style={{ width: '100%', aspectRatio: '9/16', objectFit: 'cover', borderRadius: 10, background: '#000' }} />
+      <div style={{ fontSize: 13, fontWeight: 700, margin: '8px 2px 6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{h.title}</div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <Btn size="sm" kind="secondary" onClick={() => downloadUrl(url, `${slug(h.title)}-ugc.mp4`)}>Download</Btn>
+        <CopyBtn text={h.script} label="Script" kind="ghost" />
+        <button onClick={onRemove} title="Delete" style={{ marginLeft: 'auto', background: 'none', border: 'none', color: 'var(--text-tertiary)', cursor: 'pointer' }}>×</button>
+      </div>
+    </Card>
   )
 }

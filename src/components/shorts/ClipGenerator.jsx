@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Card, Btn, Label, Segmented, Progress, ErrorNote, inputStyle, G, downloadBlob, slug } from './ui'
 import ClipEditor from './ClipEditor'
 import ClipCard from './ClipCard'
@@ -9,6 +10,9 @@ import { decodeAudio, transcribeAudio, wordsToSegments, fmtTime } from '../../ut
 import { detectMoments } from '../../utils/shorts/ai'
 import { listProjects, saveProject, getProject, deleteProject, putBlob, getBlob } from '../../utils/shorts/db'
 import { hasClaudeKey } from '../../utils/claudeClient'
+import { useLibrary } from '../../context/library'
+import { signedUrl } from '../../utils/library/storage'
+import CloudClipCard from './CloudClipCard'
 
 const LENGTHS = [['short', '15–30s'], ['mid', '30–60s'], ['long', '60–90s']]
 const LEN_RANGE = { short: [15, 30], mid: [30, 60], long: [60, 90] }
@@ -50,9 +54,37 @@ export default function ClipGenerator({ mode = 'clips' }) {
   const [view, setView] = useState(mode === 'youtube' ? 'youtube' : 'clips')
   const [dragging, setDragging] = useState(false)
   const fileInput = useRef(null)
+  const reattachInput = useRef(null)
   const saveTimer = useRef(null)
+  const cloudTimer = useRef(null)
+  const lib = useLibrary()
+  const libRef = useRef(lib)
+  libRef.current = lib
+  const [params, setParams] = useSearchParams()
 
   useEffect(() => { listProjects().then(setProjects).catch(() => {}) }, [])
+
+  // Opened from the Library (/shorts?project=<id>): wait for the account's
+  // Library to load so a project made on another device can be found.
+  const wantProject = params.get('project')
+  useEffect(() => {
+    if (!wantProject || project?.id === wantProject) return
+    if (lib.enabled && !lib.status.ready) return
+    openProject({ id: wantProject })
+  }, [wantProject, lib.enabled, lib.status.ready]) // eslint-disable-line
+
+  function closeProject() {
+    setProject(null); setEditingId(null); setPlayingId(null); setExportQueue([])
+    if (srcUrl) { URL.revokeObjectURL(srcUrl); setSrcUrl(null) }
+    if (params.get('project')) { const next = new URLSearchParams(params); next.delete('project'); setParams(next, { replace: true }) }
+  }
+
+  // Projects saved to the account from other devices show up here too
+  const localIds = new Set(projects.map(p => p.id))
+  const cloudOnly = lib.items
+    .filter(i => i.kind === 'short' && !localIds.has(i.id.slice(6)))
+    .map(i => ({ id: i.id.slice(6), name: i.title, updatedAt: new Date(i.updated_at).getTime(), cloud: true }))
+  const allProjects = [...projects, ...cloudOnly].sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
   useEffect(() => () => { if (srcUrl) URL.revokeObjectURL(srcUrl) }, [srcUrl])
 
   function pickFile(f) {
@@ -61,14 +93,53 @@ export default function ClipGenerator({ mode = 'clips' }) {
     setError(null); setFile(f)
   }
 
+  // Opens a project from this browser or, when the account has a newer copy
+  // (or this browser has none), from the Library.
   async function openProject(p) {
     setError(null)
-    const full = await getProject(p.id)
-    const blob = full?.sourceKey ? await getBlob(full.sourceKey) : null
-    if (!blob) { setError('The original video for this project is no longer stored in this browser. Upload it again to keep editing.'); return }
+    let full = await getProject(p.id).catch(() => null)
+    const cloud = lib.items.find(i => i.id === `short:${p.id}`)
+    if (cloud && (!full || new Date(cloud.updated_at).getTime() > (full.updatedAt || 0) + 1000)) {
+      const data = await lib.projectData(p.id).catch(() => null)
+      if (data?.id) {
+        full = { ...data, sourceKey: data.sourceKey || full?.sourceKey || `src_${p.id}`, updatedAt: new Date(cloud.updated_at).getTime() }
+        await saveProject(full, { keepTime: true }).catch(() => {})
+        listProjects().then(setProjects).catch(() => {})
+      }
+    }
+    if (!full) { setError('That project could not be found — it may have been deleted.'); return }
+    let blob = full.sourceKey ? await getBlob(full.sourceKey).catch(() => null) : null
+    // Original video saved to the account (only when source sync is on)
+    if (!blob && cloud?.media_path) {
+      try {
+        const r = await fetch(await signedUrl(cloud.media_path))
+        if (r.ok) { blob = await r.blob(); await putBlob(full.sourceKey, blob).catch(() => {}) }
+      } catch {}
+    }
     if (srcUrl) URL.revokeObjectURL(srcUrl)
-    setSrcUrl(URL.createObjectURL(blob))
+    setSrcUrl(blob ? URL.createObjectURL(blob) : null)
     setProject(full); setEditingId(null); setPlayingId(null)
+    if (params.get('project') !== full.id) { const next = new URLSearchParams(params); next.set('project', full.id); setParams(next, { replace: true }) }
+  }
+
+  // The original video isn't on this device: let the user pick it again
+  async function reattach(f) {
+    if (!f || !project) return
+    setError(null)
+    const url = URL.createObjectURL(f)
+    try {
+      const meta = await videoDuration(url)
+      if (project.duration && Math.abs(meta.duration - project.duration) > 2) {
+        URL.revokeObjectURL(url)
+        setError(`That video is ${fmtTime(meta.duration)} long, but this project's original is ${fmtTime(project.duration)}. Pick the same video you made the clips from.`)
+        return
+      }
+      const key = project.sourceKey || `src_${project.id}`
+      await putBlob(key, f).catch(() => {})
+      setSrcUrl(url)
+      updateProject(p => ({ ...p, sourceKey: key }))
+      lib.syncProject({ ...project, sourceKey: key }, { sourceBlob: f })
+    } catch (e) { URL.revokeObjectURL(url); setError(e.message) }
   }
 
   // Accepts a project or an updater function (cards can save at the same time)
@@ -80,6 +151,9 @@ export default function ClipGenerator({ mode = 'clips' }) {
         // framing samples are bulky — keep only what rendering needs
         const slim = { ...value, clips: value.clips.map(c => c.framing ? { ...c, framing: { ...c.framing, samples: undefined } } : c) }
         saveProject(slim).then(() => listProjects().then(setProjects)).catch(() => {})
+        // Account copy: batched further, since edits (captions, trims) come in bursts
+        clearTimeout(cloudTimer.current)
+        cloudTimer.current = setTimeout(() => libRef.current.syncProject({ ...slim, updatedAt: Date.now() }), 2500)
       }, 400)
       return value
     })
@@ -116,6 +190,7 @@ export default function ClipGenerator({ mode = 'clips' }) {
         sourceKey: stored ? sourceKey : null, words, segments, clips, context: settings.context, kind: mode,
       }
       await saveProject(p).catch(() => {})
+      lib.syncProject({ ...p, updatedAt: Date.now() }, { sourceBlob: file })
       setSrcUrl(url); setProject(p); setEditingId(null); setPlayingId(null); setFile(null)
       if (mode === 'youtube') setView('youtube')
       listProjects().then(setProjects)
@@ -162,7 +237,7 @@ export default function ClipGenerator({ mode = 'clips' }) {
 
   // Face-track the feed's clips in the background, one at a time, so previews
   // and exports use the smart crop. The editor tracks its own clip when open.
-  const framingNext = !editingId && project?.clips.find(c => !c.framing)
+  const framingNext = !editingId && srcUrl && project?.clips.find(c => !c.framing)
   useEffect(() => {
     if (!framingNext || !srcUrl) return
     let cancelled = false
@@ -206,13 +281,29 @@ export default function ClipGenerator({ mode = 'clips' }) {
     return (
       <div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 18 }}>
-          <Btn kind="ghost" size="sm" onClick={() => { setProject(null); setEditingId(null); setPlayingId(null); setExportQueue([]) }}>← Projects</Btn>
+          <Btn kind="ghost" size="sm" onClick={closeProject}>← Projects</Btn>
           <h3 style={{ fontSize: 18, fontWeight: 800, letterSpacing: '-0.3px', marginRight: 'auto' }}>{project.name}</h3>
           <Segmented size="sm" value={view} onChange={setView} options={[['clips', `Clips (${project.clips.length})`], ['youtube', 'YouTube kit'], ['transcript', 'Transcript']]} />
         </div>
         <ErrorNote onClose={() => setError(null)}>{error}</ErrorNote>
+        {!srcUrl && (
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', padding: '12px 14px', borderRadius: 12, marginBottom: 16, background: 'rgba(139,92,246,0.07)', border: '1px solid rgba(139,92,246,0.25)', fontSize: 13, lineHeight: 1.5 }}>
+            <span style={{ flex: 1, minWidth: 220 }}>
+              Opened from your Library. The original video stays on the device it was uploaded from, so clips you exported play here, but to preview, edit or export more, pick the original video again.
+            </span>
+            <Btn size="sm" onClick={() => reattachInput.current?.click()}>Pick original video</Btn>
+            <input ref={reattachInput} type="file" accept="video/*,.mkv" style={{ display: 'none' }} onChange={e => { reattach(e.target.files?.[0]); e.target.value = '' }} />
+          </div>
+        )}
 
-        {view === 'clips' && (
+        {view === 'clips' && !srcUrl && (
+          <div className="lavi-feed" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 18, alignItems: 'start' }}>
+            {project.clips.map((c, i) => <CloudClipCard key={c.id} index={i} clip={c} project={project} />)}
+            {project.clips.length === 0 && <p style={{ color: 'var(--text-secondary)' }}>No clips yet for this video.</p>}
+          </div>
+        )}
+
+        {view === 'clips' && srcUrl && (
           project.clips.length === 0 ? (
             <Card style={{ padding: 30, textAlign: 'center' }}>
               <p style={{ color: 'var(--text-secondary)', marginBottom: 14 }}>No clips yet for this video.</p>
@@ -265,7 +356,8 @@ export default function ClipGenerator({ mode = 'clips' }) {
           )
         )}
 
-        {view === 'youtube' && <YouTubeKit project={project} srcUrl={srcUrl} onChange={updateProject} />}
+        {view === 'youtube' && !srcUrl && <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>Pick the original video above to open the YouTube kit on this device.</p>}
+        {view === 'youtube' && srcUrl && <YouTubeKit project={project} srcUrl={srcUrl} onChange={updateProject} />}
 
         {view === 'transcript' && (
           <Card style={{ padding: 22, maxHeight: '70vh', overflow: 'auto' }}>
@@ -355,17 +447,22 @@ export default function ClipGenerator({ mode = 'clips' }) {
         </Card>
       </div>
 
-      {projects.length > 0 && (
+      {allProjects.length > 0 && (
         <div>
           <Label>Recent projects</Label>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 12 }}>
-            {projects.map(p => (
+            {allProjects.map(p => (
               <Card key={p.id} style={{ padding: 14, display: 'flex', alignItems: 'center', gap: 10 }}>
                 <button onClick={() => openProject(p)} style={{ flex: 1, textAlign: 'left', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-primary)', fontFamily: 'inherit', minWidth: 0 }}>
                   <div style={{ fontSize: 14, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.name}</div>
-                  <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 3 }}>{fmtTime(p.duration)} · {p.clips?.length || 0} clips · {new Date(p.updatedAt || p.createdAt).toLocaleDateString()}</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 3 }}>{p.cloud ? 'In your Library' : `${fmtTime(p.duration)} · ${p.clips?.length || 0} clips`} · {new Date(p.updatedAt || p.createdAt).toLocaleDateString()}</div>
                 </button>
-                <button title="Delete project" onClick={async () => { if (confirm(`Delete "${p.name}"?`)) { await deleteProject(p); setProjects(await listProjects()) } }} style={{ background: 'none', border: 'none', color: 'var(--text-tertiary)', cursor: 'pointer', fontSize: 16 }}>×</button>
+                <button title="Delete project" onClick={async () => {
+                  if (!confirm(lib.enabled ? `Delete "${p.name}" from this browser and your Library?` : `Delete "${p.name}"?`)) return
+                  if (lib.enabled) await lib.remove(`short:${p.id}`)
+                  else await deleteProject(p)
+                  setProjects(await listProjects())
+                }} style={{ background: 'none', border: 'none', color: 'var(--text-tertiary)', cursor: 'pointer', fontSize: 16 }}>×</button>
               </Card>
             ))}
           </div>

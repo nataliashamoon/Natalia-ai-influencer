@@ -205,3 +205,13 @@ a {
   .lavi-tabs { grid-template-columns: 1fr !important; }
 }
 input[type=range] { accent-color: #8B5CF6; }
+
+/* Library */
+.lavi-tile .lavi-tile-del { opacity: 0; transition: opacity 0.15s; }
+.lavi-tile:hover .lavi-tile-del, .lavi-tile .lavi-tile-del:focus-visible { opacity: 1; }
+@media (hover: none) { .lavi-tile .lavi-tile-del { opacity: 1; } }
+@media (max-width: 760px) {
+  .lavi-library { grid-template-columns: 1fr !important; gap: 16px !important; }
+  .lavi-library-side { position: static !important; }
+  .lavi-library-cats { flex-direction: row !important; overflow-x: auto; gap: 6px !important; padding-bottom: 4px; }
+}

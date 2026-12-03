@@ -4,6 +4,7 @@ import { analyzeFraming } from '../../utils/shorts/reframe'
 import { putBlob, getBlob } from '../../utils/shorts/db'
 import { dubClip } from '../../utils/shorts/hf'
 import { useHiggsfield, downloadBlob, slug } from './ui'
+import { useLibrary } from '../../context/library'
 
 export function clipOptions(clip) {
   return { ...DEFAULT_OPTIONS, grade: clip.grade || DEFAULT_OPTIONS.grade, ...(clip.options || {}) }
@@ -43,15 +44,16 @@ export function useClipActions({ project, clip, srcUrl, words, onChange }) {
   const latest = useRef(clip)
   latest.current = clip
   const hf = useHiggsfield()
+  const lib = useLibrary()
 
-  // Pick up a render saved earlier for this clip
+  // Pick up a render saved earlier for this clip (here, or exported on another device)
   useEffect(() => {
     setRenderMeta(null)
     if (!clip.renderKey) return
     let alive = true
-    getBlob(clip.renderKey).then(b => { if (alive && b) setRenderMeta({ blob: b, ext: b.type.includes('mp4') ? 'mp4' : 'webm' }) })
+    getBlob(clip.renderKey).then(b => b || lib.pullRender(project.id, clip)).then(b => { if (alive && b) setRenderMeta({ blob: b, ext: b.type.includes('mp4') ? 'mp4' : 'webm' }) })
     return () => { alive = false }
-  }, [clip.id, clip.renderKey])
+  }, [clip.id, clip.renderKey, lib.status.ready])
 
   const fileName = ext => `${slug(clip.title)}.${ext}`
 

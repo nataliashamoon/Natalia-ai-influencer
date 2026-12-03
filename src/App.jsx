@@ -4,6 +4,7 @@ import { Analytics } from '@vercel/analytics/react'
 import { ThemeProvider, useTheme } from './context/theme'
 import { AuthProvider } from './context/auth'
 import { StoreProvider } from './store'
+import { LibraryProvider } from './context/library'
 import { silentRefreshHFToken } from './utils/higgsfieldAuth'
 import Nav from './components/Nav'
 import Landing from './pages/Landing'
@@ -13,6 +14,7 @@ import BrandDeals from './pages/BrandDeals'
 import Create from './pages/Create'
 import Settings from './pages/Settings'
 const Shorts = lazy(() => import('./pages/Shorts'))
+const Library = lazy(() => import('./pages/Library'))
 import AuthCallback from './pages/AuthCallback'
 import FAQ from './pages/FAQ'
 import PrivacyPolicy from './pages/PrivacyPolicy'
@@ -70,6 +72,7 @@ export default function App() {
     <ThemeProvider>
     <AuthProvider>
     <StoreProvider>
+    <LibraryProvider>
     <BrowserRouter>
       <Nav />
       <Routes>
@@ -80,6 +83,7 @@ export default function App() {
         <Route path="/create" element={<Create />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/shorts" element={<Suspense fallback={<div style={{ paddingTop: 'var(--nav-h)', minHeight: '100vh' }} />}><Shorts /></Suspense>} />
+        <Route path="/library" element={<Suspense fallback={<div style={{ paddingTop: 'var(--nav-h)', minHeight: '100vh' }} />}><Library /></Suspense>} />
         <Route path="/auth/callback" element={<AuthCallback />} />
         <Route path="/faq" element={<FAQ />} />
         <Route path="/privacy" element={<PrivacyPolicy />} />
@@ -90,6 +94,7 @@ export default function App() {
       <FeedbackButton />
       <Analytics />
     </BrowserRouter>
+    </LibraryProvider>
     </StoreProvider>
     </AuthProvider>
     </ThemeProvider>

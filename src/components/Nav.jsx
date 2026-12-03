@@ -8,6 +8,7 @@ import { useAuth } from '../context/auth'
 const links = [
   { to: '/influencers', label: 'Influencers' },
   { to: '/shorts', label: 'Shorts' },
+  { to: '/library', label: 'Library' },
   { to: '/inspiration', label: 'Inspiration' },
   { to: '/brand-deals', label: 'Brand Deals' },
 ]

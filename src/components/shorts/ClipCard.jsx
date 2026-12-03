@@ -3,6 +3,7 @@ import { Card, Btn, Progress, CopyBtn, ScoreBadge, ErrorNote, inputStyle, downlo
 import { DUB_LANGUAGES } from '../../utils/shorts/hf'
 import ClipPreview from './ClipPreview'
 import { useClipActions, clipCaption } from './useClipActions'
+import { useLibrary } from '../../context/library'
 
 const UPLOAD_LINKS = [
   ['TikTok', 'https://www.tiktok.com/tiktokstudio/upload'],
@@ -28,6 +29,7 @@ function PlatformRow({ label, text }) {
 // captions, and one-tap export / dub / post. Detailed edits open the full editor.
 export default function ClipCard({ index, clip, project, srcUrl, playing, onPlayingChange, onChange, onEdit, queued, onQueueDone }) {
   const actions = useClipActions({ project, clip, srcUrl, words: project.words, onChange })
+  const lib = useLibrary()
   const { rendering, paused, dubbing, error, setError } = actions
   const [dubOpen, setDubOpen] = useState(false)
   const [dubLang, setDubLang] = useState('spa')
@@ -102,7 +104,7 @@ export default function ClipCard({ index, clip, project, srcUrl, playing, onPlay
       {Object.keys(clip.dubs || {}).length > 0 && (
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {Object.entries(clip.dubs).map(([k, d]) => (
-            <Btn key={k} size="sm" kind="ghost" onClick={() => downloadUrl(d.url, `${slug(clip.title)}-${k}.mp4`)}>⬇ {DUB_LANGUAGES.find(l => l[0] === k)?.[1] || k}</Btn>
+            <Btn key={k} size="sm" kind="ghost" onClick={async () => downloadUrl(await lib.resolveUrl(`dub:${project.id}:${clip.id}:${k}`, d.url), `${slug(clip.title)}-${k}.mp4`)}>⬇ {DUB_LANGUAGES.find(l => l[0] === k)?.[1] || k}</Btn>
           ))}
         </div>
       )}

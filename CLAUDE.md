@@ -38,6 +38,11 @@ account (OAuth, PKCE).
 | `src/pages/Shorts.jsx` | Shorts Studio shell: Clip Generator, UGC Creator, YouTube Studio tabs |
 | `src/utils/shorts/*` | Whisper worker (transformers.js from CDN), MediaPipe reframing, canvas renderer, Claude prompts, Higgsfield dubbing/thumbnail/UGC calls |
 | `src/utils/claudeClient.js` | Shared Claude helper with model fallback |
+| `src/pages/Library.jsx` | Library page: category sidebar, search, grid of everything the user made |
+| `src/context/library.jsx` | `LibraryProvider` / `useLibrary()`: loads the account Library on sign-in, imports this browser's work, exposes sync calls |
+| `src/utils/library/sync.js` | Sync engine: projects, clips, dubs, thumbnails, UGC, influencer media → `library_items` + Storage (idempotent, tombstones) |
+| `src/utils/library/storage.js` | `library_items` table + private `library` bucket; resumable (TUS) uploads over 6 MB, signed URLs, size/quota limits |
+| `supabase/migrations/` | SQL for `library_items` and the `library` bucket, both with per-user RLS |
 
 ## Conventions
 
@@ -57,6 +62,16 @@ account (OAuth, PKCE).
 - Projects (source video, transcript, clips, renders) live in IndexedDB (`lavi_shorts`).
 - Rendering is real-time via canvas + MediaRecorder; Chrome emits MP4 (H.264/AAC),
   other browsers may emit WebM.
+
+## Library notes
+
+- Signed in, everything made in Shorts (projects, exported clips, dubs, YouTube thumbnails), UGC ads and
+  influencer photos/videos is saved to Supabase: rows in `library_items`, files in the private `library`
+  bucket under `<user id>/…`. Higgsfield CDN links are copied in because they can expire.
+- Source videos stay on the device by default (Free plan: 50 MB per file, 1 GB total). The
+  `syncSources` setting uploads them too; it needs Pro plus a higher bucket limit and
+  `VITE_LIBRARY_MAX_FILE_MB` / `VITE_LIBRARY_QUOTA_MB`.
+- Seed influencers (`public/seeds.json`) aren't copied into anyone's Storage.
 
 ## Things not to do
 

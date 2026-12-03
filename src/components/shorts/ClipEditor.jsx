@@ -8,17 +8,22 @@ import ClipPreview from './ClipPreview'
 import ClipTimeline from './ClipTimeline'
 import { outputDuration } from '../../utils/shorts/segments'
 import { useClipActions, analyzeClipFraming, clipOptions, clipCaption } from './useClipActions'
+import { useClipSources } from './useClipSources'
+import { useAddMedia } from './useAddMedia'
 
 const LAYOUTS = [['auto', 'Auto'], ['track', 'Follow face'], ['split', 'Split'], ['fit', 'Fit'], ['center', 'Center']]
 
-export default function ClipEditor({ project, clip, srcUrl, onChange, words }) {
+// onProjectChange(updater) saves project-level data (clips added from the Library or computer)
+export default function ClipEditor({ project, clip, srcUrl, onChange, onProjectChange }) {
   const [playing, setPlaying] = useState(false)
-  const [time, setTime] = useState(clip.start) // preview playhead, source seconds
+  const [time, setTime] = useState(0) // playhead on the finished short (seconds)
   const previewRef = useRef(null)
   const [framingBusy, setFramingBusy] = useState(false)
   const [framingProgress, setFramingProgress] = useState(0)
   const [dubLang, setDubLang] = useState('spa')
-  const actions = useClipActions({ project, clip, srcUrl, words, onChange })
+  const sources = useClipSources(project, clip, srcUrl)
+  const addMedia = useAddMedia({ project, onProjectChange })
+  const actions = useClipActions({ project, clip, srcUrl, sources, onChange })
   const { renderMeta, rendering, paused, dubbing, error, setError } = actions
 
   const options = clipOptions(clip)
@@ -50,7 +55,7 @@ export default function ClipEditor({ project, clip, srcUrl, onChange, words }) {
     <div className="lavi-editor" style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 360px) 1fr', gap: 22, alignItems: 'start' }}>
       {/* Preview */}
       <div style={{ position: 'sticky', top: 'calc(var(--nav-h) + 16px)' }}>
-        <ClipPreview ref={previewRef} clip={clip} srcUrl={srcUrl} words={words} playing={playing} onPlayingChange={setPlaying} onTime={setTime}
+        <ClipPreview ref={previewRef} clip={clip} sources={sources} playing={playing} onPlayingChange={setPlaying} onTime={setTime}
           style={{ borderRadius: 22, boxShadow: 'var(--shadow-lg)' }}
           overlay={framingBusy && (
             <div style={{ position: 'absolute', left: 12, right: 12, bottom: 18, padding: '8px 10px', borderRadius: 10, background: 'rgba(0,0,0,0.6)', color: '#fff', fontSize: 11.5 }}>
@@ -72,7 +77,7 @@ export default function ClipEditor({ project, clip, srcUrl, onChange, words }) {
           </div>
           {clip.reason && <p style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: 14 }}>{clip.reason}</p>}
           <Label hint="trim, split and cut">Timeline</Label>
-          <ClipTimeline clip={clip} duration={project.duration} srcUrl={srcUrl} time={time} onSeek={seek} onChange={c => { setPlaying(false); onChange(c) }} />
+          <ClipTimeline clip={clip} sources={sources} time={time} onSeek={seek} addMedia={addMedia} onChange={c => { setPlaying(false); onChange(c) }} />
         </Card>
 
         <Card style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 16 }}>

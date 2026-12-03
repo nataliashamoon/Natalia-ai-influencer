@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Card, Btn, Progress, CopyBtn, ScoreBadge, ErrorNote, inputStyle, downloadUrl, slug } from './ui'
 import { DUB_LANGUAGES } from '../../utils/shorts/hf'
 import ClipPreview from './ClipPreview'
+import { useClipSources } from './useClipSources'
 import { fmtTime } from '../../utils/shorts/transcribe'
 import { outputDuration } from '../../utils/shorts/segments'
 import { useClipActions, clipCaption } from './useClipActions'
@@ -30,7 +31,8 @@ function PlatformRow({ label, text }) {
 // One clip in the feed: live preview, why it was picked, ready-to-paste titles and
 // captions, and one-tap export / dub / post. Detailed edits open the full editor.
 export default function ClipCard({ index, clip, project, srcUrl, playing, onPlayingChange, onChange, onEdit, queued, onQueueDone }) {
-  const actions = useClipActions({ project, clip, srcUrl, words: project.words, onChange })
+  const sources = useClipSources(project, clip, srcUrl)
+  const actions = useClipActions({ project, clip, srcUrl, sources, onChange })
   const lib = useLibrary()
   const { rendering, paused, dubbing, error, setError } = actions
   const [dubOpen, setDubOpen] = useState(false)
@@ -69,7 +71,7 @@ export default function ClipCard({ index, clip, project, srcUrl, playing, onPlay
         {clip.renderKey && <span title="Exported" style={{ marginLeft: 'auto', fontSize: 11.5, fontWeight: 700, color: '#10B981' }}>● Ready</span>}
       </div>
 
-      <ClipPreview clip={clip} srcUrl={srcUrl} words={project.words} playing={playing} onPlayingChange={onPlayingChange} />
+      <ClipPreview clip={clip} sources={sources} playing={playing} onPlayingChange={onPlayingChange} />
 
       <div>
         <div style={{ fontSize: 16, fontWeight: 800, letterSpacing: '-0.3px', lineHeight: 1.3 }}>{clip.title}</div>

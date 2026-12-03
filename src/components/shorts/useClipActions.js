@@ -5,6 +5,7 @@ import { putBlob, getBlob } from '../../utils/shorts/db'
 import { dubClip } from '../../utils/shorts/hf'
 import { useHiggsfield, downloadBlob, slug } from './ui'
 import { useLibrary } from '../../context/library'
+import { sourcesReady } from './useClipSources'
 
 export function clipOptions(clip) {
   return { ...DEFAULT_OPTIONS, grade: clip.grade || DEFAULT_OPTIONS.grade, ...(clip.options || {}) }
@@ -32,7 +33,8 @@ export function analyzeClipFraming(srcUrl, clip, onProgress) {
 
 // Export, dub and share for one clip — shared by the clip feed cards and the editor.
 // `clip` must be the latest version; `onChange` saves it back into the project.
-export function useClipActions({ project, clip, srcUrl, words, onChange }) {
+// `sources` (see useClipSources) are the videos the clip's sequence plays from.
+export function useClipActions({ project, clip, srcUrl, sources, onChange }) {
   const [renderMeta, setRenderMetaState] = useState(null) // { blob, ext }
   const renderRef = useRef(null) // same value, readable right after a render finishes
   const setRenderMeta = m => { renderRef.current = m; setRenderMetaState(m) }
@@ -69,7 +71,12 @@ export function useClipActions({ project, clip, srcUrl, words, onChange }) {
         const framing = await analyzeClipFraming(srcUrl, c).catch(() => null)
         if (framing) { c = { ...c, framing }; onChange(c) }
       }
-      const out = await renderClip({ src: srcUrl, clip: c, words, framing: c.framing, options: clipOptions(c), onProgress: setRendering, onPausedChange: setPaused, signal: ctrl.signal })
+      if (!sourcesReady(sources, c)) throw new Error('A clip added to this edit is stored on another device. Re-add it here, or remove it, then export.')
+      const srcs = { ...sources, main: { ...sources.main, url: srcUrl, framing: c.framing, origin: c.start } }
+      // Progress at most ~4×/s: re-rendering the editor every frame steals time from the recording
+      let lastPct = -1
+      const onProgress = p => { const pct = Math.floor(p * 100); if (pct !== lastPct && (pct - lastPct >= 2 || pct >= 99)) { lastPct = pct; setRendering(p) } }
+      const out = await renderClip({ clip: c, sources: srcs, options: clipOptions(c), onProgress, onPausedChange: setPaused, signal: ctrl.signal })
       const key = `render_${project.id}_${c.id}_${Date.now()}`
       await putBlob(key, out.blob).catch(() => {})
       onChange({ ...latest.current, framing: c.framing, renderKey: key })

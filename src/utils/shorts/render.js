@@ -3,7 +3,7 @@
 // The same drawFrame() powers the live preview and the final export.
 
 import { GRADES } from './ai'
-import { normalizeCuts, outputDuration, sourceToOutput, skipTarget, firstKept } from './segments'
+import { clipSequence, layoutSequence, sequenceDuration } from './segments'
 import { sampleAt } from './reframe'
 
 export const OUT_W = 1080
@@ -48,6 +48,21 @@ export function buildCaptionGroups(words, start, end, perGroup = 3, cuts = []) {
     end: g[g.length - 1].end - start,
     words: g.map(w => ({ text: w.text.replace(/^[^\p{L}\p{N}$£€]+|[^\p{L}\p{N}!?%']+$/gu, '') || w.text, start: w.start - start, end: w.end - start })),
   }))
+}
+
+// Caption groups for a whole sequence, timed on the finished short. Each block
+// contributes the words spoken inside it, taken from its own video's transcript.
+export function sequenceCaptionGroups(seq, sources, perGroup = 3) {
+  const out = []
+  for (const b of layoutSequence(seq)) {
+    const words = sources[b.src]?.words || []
+    for (const g of buildCaptionGroups(words, b.start, b.end, perGroup)) {
+      // Clip groups to the block so a phrase never shows outside it
+      const shift = x => Math.max(b.outStart, Math.min(b.outEnd, x + b.outStart))
+      out.push({ start: shift(g.start), end: shift(g.end), words: g.words.map(w => ({ ...w, start: shift(w.start), end: shift(w.end) })) })
+    }
+  }
+  return out
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -112,19 +127,20 @@ function drawVideoLayer(ctx, video, layout, framing, t, zoom) {
 }
 
 // ── Main frame draw ──
-// `t` is seconds from clip.start in the source (captions, framing, zoom);
-// `outT`/`outDur` are the edited timeline after cuts (hook, progress bar).
+// `t` is the time on `framing`'s own clock (where face tracking was sampled);
+// `outT`/`outDur` are the finished short's timeline — captions (groups are timed
+// on it, see sequenceCaptionGroups), zoom punch-ins, hook and progress bar.
 export function drawFrame(ctx, video, { clip, groups, framing, options, t, outT = t, outDur }) {
   const opts = { ...DEFAULT_OPTIONS, ...options }
   const layout = opts.layout === 'auto' ? (framing?.layout || 'center') : opts.layout
-  const dur = outDur ?? outputDuration(clip)
+  const dur = outDur ?? sequenceDuration(clipSequence(clip))
 
   // zoom punch-in on emphasized words
   let zoom = 1
   if (opts.zoom && clip.emphasis?.length) {
     for (const g of groups) for (const w of g.words) {
       if (clip.emphasis.includes(w.text.toLowerCase().replace(/[^\p{L}\p{N}']/gu, ''))) {
-        const k = (t - w.start) / 0.9
+        const k = (outT - w.start) / 0.9
         if (k >= 0 && k <= 1) zoom = Math.max(zoom, 1 + 0.09 * Math.sin(Math.PI * Math.min(1, k * 1.6)) * (k < 0.6 ? 1 : 1 - (k - 0.6) / 0.4 * 0.4))
       }
     }
@@ -139,8 +155,8 @@ export function drawFrame(ctx, video, { clip, groups, framing, options, t, outT 
   // Captions
   const style = CAPTION_STYLES[opts.captionStyle]
   if (style && style.size) {
-    const g = groups.find(g => t >= g.start - 0.05 && t <= g.end + 0.25)
-    if (g) drawCaption(ctx, g, t, style, opts.captionY)
+    const g = groups.find(g => outT >= g.start - 0.05 && outT <= g.end + 0.25)
+    if (g) drawCaption(ctx, g, outT, style, opts.captionY)
   }
 
   // Hook
@@ -260,32 +276,43 @@ export async function ensureFonts() {
 }
 
 // Renders one clip in real time. Resolves with { blob, mime, ext }.
-export async function renderClip({ src, clip, words, framing, options, onProgress, onPausedChange, signal }) {
+// Records a clip's sequence to a video file. `sources` maps each block's `src`
+// to { url, words, framing, origin } (origin = where framing's clock starts).
+// Blocks may come from different videos: between blocks the recorder pauses
+// while the next video seeks, so there are no frozen frames.
+export async function renderClip({ clip, sources, options, onProgress, onPausedChange, signal }) {
   await ensureFonts()
-  const video = document.createElement('video')
-  video.src = src
-  video.playsInline = true
-  video.preload = 'auto'
-  video.crossOrigin = 'anonymous'
-  await new Promise((res, rej) => { video.onloadedmetadata = res; video.onerror = () => rej(new Error('Could not load video')) })
+  const seq = layoutSequence(clipSequence(clip))
+  if (!seq.length) throw new Error('This clip has nothing left in it — add or restore a section first.')
+  const outDur = sequenceDuration(seq)
+  const groups = sequenceCaptionGroups(seq, sources, options?.wordsPerLine || 3)
+
+  // One <video> per source video the sequence uses
+  const videos = {}
+  for (const key of new Set(seq.map(b => b.src))) {
+    const src = sources[key]
+    if (!src?.url) throw new Error('One of the clips in this edit is missing. Re-add it, then export again.')
+    const v = document.createElement('video')
+    v.src = src.url; v.playsInline = true; v.preload = 'auto'; v.crossOrigin = 'anonymous'
+    await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error('Could not load video')) })
+    videos[key] = v
+  }
+  const unload = () => Object.values(videos).forEach(v => { v.pause(); v.removeAttribute('src'); v.load() })
 
   const canvas = document.createElement('canvas')
   canvas.width = OUT_W; canvas.height = OUT_H
   const ctx = canvas.getContext('2d')
-  const groups = buildCaptionGroups(words, clip.start, clip.end, options?.wordsPerLine || 3, normalizeCuts(clip))
-  const outDur = outputDuration(clip)
 
   // Route audio into the recording only (not the speakers)
   const AC = window.AudioContext || window.webkitAudioContext
   const actx = new AC()
-  const srcNode = actx.createMediaElementSource(video)
   const dest = actx.createMediaStreamDestination()
-  srcNode.connect(dest)
+  for (const v of Object.values(videos)) actx.createMediaElementSource(v).connect(dest)
   // Browsers only start audio after the user has clicked on the page; without
   // that, resume() never settles, so don't wait on it forever.
   await Promise.race([actx.resume().catch(() => {}), new Promise(r => setTimeout(r, 3000))])
   if (actx.state !== 'running') {
-    actx.close?.(); video.removeAttribute('src'); video.load()
+    actx.close?.(); unload()
     throw new Error('Your browser blocked audio for this export. Click anywhere on the page, then try again.')
   }
 
@@ -295,47 +322,52 @@ export async function renderClip({ src, clip, words, framing, options, onProgres
   const rec = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: 9_000_000, audioBitsPerSecond: 160_000 })
   const chunks = []
   rec.ondataavailable = e => { if (e.data?.size) chunks.push(e.data) }
-
-  const begin = firstKept(clip)
-  video.currentTime = begin
-  await new Promise(r => { video.onseeked = r; setTimeout(r, 3000) })
-  video.onseeked = null
-  drawFrame(ctx, video, { clip, groups, framing, options, t: begin - clip.start, outT: 0, outDur })
-
   const done = new Promise(resolve => { rec.onstop = resolve })
+
+  const seekTo = (v, t) => new Promise(r => { const ok = () => { v.removeEventListener('seeked', ok); r() }; v.addEventListener('seeked', ok); v.currentTime = t; setTimeout(ok, 3000) })
+  const frameFor = (b, v) => {
+    const s = sources[b.src]
+    drawFrame(ctx, v, { clip, groups, framing: s.framing, options, t: v.currentTime - (s.origin || 0), outT: b.outStart + (v.currentTime - b.start), outDur })
+  }
+
+  let index = 0
+  await seekTo(videos[seq[0].src], seq[0].start)
+  frameFor(seq[0], videos[seq[0].src])
   rec.start(250)
-  try { await video.play() } catch (e) {
-    rec.stop(); actx.close?.()
+  try { await videos[seq[0].src].play() } catch (e) {
+    rec.stop(); actx.close?.(); unload()
     throw new Error(e.name === 'NotAllowedError' ? 'Your browser blocked playback for this export. Click anywhere on the page, then try again.' : `Couldn't play the video: ${e.message}`)
   }
 
   await new Promise((resolve, reject) => {
     let raf = null
-    let jumping = false
+    let switching = false
+    const current = () => videos[seq[index].src]
+    const finish = () => { cleanup(); current().pause(); resolve() }
     const tick = () => {
       raf = null
-      if (signal?.aborted) { cleanup(); video.pause(); reject(new Error('CANCELLED')); return }
-      if (jumping) return
-      const src = video.currentTime
-      // Reached a cut: stop recording, jump past it, carry on — no frozen frames
-      const target = skipTarget(clip, src)
-      if (target != null) {
-        if (target >= clip.end - 0.02) { cleanup(); video.pause(); resolve(); return }
-        jumping = true
-        video.pause(); if (rec.state === 'recording') rec.pause()
-        video.addEventListener('seeked', () => {
-          jumping = false
+      if (signal?.aborted) { cleanup(); current().pause(); reject(new Error('CANCELLED')); return }
+      if (switching) return
+      const b = seq[index], v = current()
+      if (v.currentTime >= b.end - 0.01 || v.ended) {
+        if (index === seq.length - 1) { finish(); return }
+        // Next block (maybe another video): stop recording, seek, carry on
+        switching = true
+        v.pause(); if (rec.state === 'recording') rec.pause()
+        index++
+        const nb = seq[index], nv = current()
+        seekTo(nv, nb.start).then(() => {
+          switching = false
+          if (signal?.aborted) return // tick() already rejected
+          frameFor(nb, nv)
           if (document.hidden) return // the visibility handler resumes
           if (rec.state === 'paused') rec.resume()
-          video.play().then(() => { if (!raf) raf = requestAnimationFrame(tick) }, () => {})
-        }, { once: true })
-        video.currentTime = target
+          nv.play().then(() => { if (!raf) raf = requestAnimationFrame(tick) }, () => {})
+        })
         return
       }
-      const outT = sourceToOutput(clip, src)
-      drawFrame(ctx, video, { clip, groups, framing, options, t: src - clip.start, outT, outDur })
-      onProgress?.(Math.min(1, outT / outDur))
-      if (src >= clip.end || video.ended) { cleanup(); video.pause(); resolve(); return }
+      frameFor(b, v)
+      onProgress?.(Math.min(1, (b.outStart + (v.currentTime - b.start)) / outDur))
       if (!document.hidden) raf = requestAnimationFrame(tick)
     }
     // A hidden tab only gets ~1 timer tick per second, which records a ~1 fps
@@ -343,16 +375,16 @@ export async function renderClip({ src, clip, words, framing, options, onProgres
     const onVisibility = () => {
       if (document.hidden) {
         if (raf) cancelAnimationFrame(raf), raf = null
-        video.pause(); if (rec.state === 'recording') rec.pause()
+        current().pause(); if (rec.state === 'recording') rec.pause()
         onPausedChange?.(true)
       } else {
         onPausedChange?.(false)
-        if (jumping) return // the pending seek resumes playback
+        if (switching) return // the pending seek resumes playback
         if (rec.state === 'paused') rec.resume()
-        video.play().then(() => { if (!raf) raf = requestAnimationFrame(tick) }, () => {})
+        current().play().then(() => { if (!raf) raf = requestAnimationFrame(tick) }, () => {})
       }
     }
-    const onAbort = () => { if (document.hidden) tick() }
+    const onAbort = () => { if (document.hidden || switching) tick() }
     const cleanup = () => { document.removeEventListener('visibilitychange', onVisibility); signal?.removeEventListener('abort', onAbort) }
     document.addEventListener('visibilitychange', onVisibility)
     signal?.addEventListener('abort', onAbort)
@@ -362,7 +394,7 @@ export async function renderClip({ src, clip, words, framing, options, onProgres
   rec.stop()
   await done
   actx.close?.()
-  video.removeAttribute('src'); video.load()
+  unload()
   const type = mime.split(';')[0] || 'video/webm'
   return { blob: new Blob(chunks, { type }), mime: type, ext: type.includes('mp4') ? 'mp4' : 'webm' }
 }

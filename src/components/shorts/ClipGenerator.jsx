@@ -38,15 +38,35 @@ function videoDuration(url) {
   })
 }
 
+// Optional free-text instructions for picking clips. Without a Claude key only
+// exact lines in double quotes can be acted on, so the hint says so.
+function InstructionsField({ value, onChange, rows = 2 }) {
+  return (
+    <div>
+      <Label hint="optional">What should the clips include?</Label>
+      <textarea value={value} onChange={e => onChange(e.target.value)} rows={rows} style={{ ...inputStyle, resize: 'vertical', lineHeight: 1.45 }}
+        placeholder={'e.g. Include the part where I say "it\'s so firm" and "she got me good"'} />
+      <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 6, lineHeight: 1.45 }}>
+        {hasClaudeKey()
+          ? 'Ask for anything — lines to include, a topic, a tone, what to cut.'
+          : 'Put the exact lines you want in "double quotes" and they\'ll be kept together in one clip. Add a Claude key in Settings to ask for anything else.'}
+      </div>
+    </div>
+  )
+}
+
 export default function ClipGenerator({ mode = 'clips' }) {
   const [projects, setProjects] = useState([])
   const [project, setProject] = useState(null)
   const [srcUrl, setSrcUrl] = useState(null)
   const [file, setFile] = useState(null)
-  const [settings, setSettings] = useState({ count: 8, length: 'mid', quality: 'balanced', language: '', context: '' })
+  const [settings, setSettings] = useState({ count: 8, length: 'mid', quality: 'balanced', language: '', context: '', instructions: '' })
   const [stage, setStage] = useState(null) // {step, status, progress}
   const [error, setError] = useState(null)
   const [editingId, setEditingId] = useState(null)
+  const [refineText, setRefineText] = useState('')
+  const [refineOpen, setRefineOpen] = useState(false)
+  useEffect(() => { setRefineText(project?.instructions || ''); setRefineOpen(false) }, [project?.id])
   const [playingId, setPlayingId] = useState(null)
   const [exportQueue, setExportQueue] = useState([]) // clip ids left to render for "Download all"
   const [zipping, setZipping] = useState(false)
@@ -159,6 +179,31 @@ export default function ClipGenerator({ mode = 'clips' }) {
     })
   }
 
+  // One place that turns settings + instructions into clips (new videos and "Regenerate")
+  async function pickClips({ segments, duration, length, count, context, instructions }) {
+    if (length === 'full') return fullVideoClip({ segments, duration, context, instructions })
+    const [minLen, maxLen] = LEN_RANGE[length] || LEN_RANGE.mid
+    return detectMoments({ segments, duration, count, minLen, maxLen, context, instructions })
+  }
+
+  const missingNote = lines => `Couldn't find ${lines.map(l => `"${l}"`).join(', ')} in what was said. Check the wording against the Transcript tab and try again.`
+
+  // Re-pick this project's clips with new instructions. Reuses the transcript, so it's quick.
+  async function regenerate() {
+    if (!project?.segments) return
+    setError(null); setPlayingId(null); setEditingId(null)
+    setStage({ step: 3, status: hasClaudeKey() ? 'Claude is re-picking clips with your instructions…' : 'Re-picking clips…', progress: null })
+    try {
+      const clips = await pickClips({
+        segments: project.segments, duration: project.duration,
+        length: project.clipLength || settings.length, count: project.clipCount || settings.count,
+        context: project.context, instructions: refineText,
+      })
+      updateProject(p => ({ ...p, clips, instructions: refineText }))
+      if (clips.missing?.length) setError(missingNote(clips.missing))
+    } catch (e) { setError(e.message) } finally { setStage(null) }
+  }
+
   async function run() {
     if (!file) return
     setError(null)
@@ -179,12 +224,7 @@ export default function ClipGenerator({ mode = 'clips' }) {
       let clips = []
       if (mode !== 'youtube') {
         setStage({ step: 3, status: hasClaudeKey() ? 'Claude is scoring every moment…' : 'Scoring moments…', progress: null })
-        if (settings.length === 'full') {
-          clips = await fullVideoClip({ segments, duration: meta.duration, context: settings.context })
-        } else {
-          const [minLen, maxLen] = LEN_RANGE[settings.length]
-          clips = await detectMoments({ segments, duration: meta.duration, count: settings.count, minLen, maxLen, context: settings.context })
-        }
+        clips = await pickClips({ segments, duration: meta.duration, length: settings.length, count: settings.count, context: settings.context, instructions: settings.instructions })
       }
       const sourceKey = `src_${id}`
       let stored = true
@@ -192,10 +232,12 @@ export default function ClipGenerator({ mode = 'clips' }) {
       const p = {
         id, name: file.name.replace(/\.[^.]+$/, ''), createdAt: Date.now(), duration: meta.duration, width: meta.width, height: meta.height,
         sourceKey: stored ? sourceKey : null, words, segments, clips, context: settings.context, kind: mode,
+        instructions: settings.instructions, clipLength: settings.length, clipCount: settings.count,
       }
       await saveProject(p).catch(() => {})
       lib.syncProject({ ...p, updatedAt: Date.now() }, { sourceBlob: file })
       setSrcUrl(url); setProject(p); setEditingId(null); setPlayingId(null); setFile(null)
+      if (clips.missing?.length) setError(missingNote(clips.missing))
       if (mode === 'youtube') setView('youtube')
       listProjects().then(setProjects)
     } catch (e) {
@@ -333,11 +375,21 @@ export default function ClipGenerator({ mode = 'clips' }) {
                     {project.clips.length} clips, best first · tap a clip to preview it with captions
                     {project.clips.some(c => c.offline) && <> · picked by the offline scorer — add a Claude key in <a href="/settings" style={{ color: '#8B5CF6', fontWeight: 700 }}>Settings</a> for AI picks, hooks and captions</>}
                   </span>
+                  {project.segments?.length > 0 && <Btn kind={refineOpen ? 'secondary' : 'ghost'} size="sm" onClick={() => setRefineOpen(o => !o)}>✎ Refine clips</Btn>}
                   <Btn kind="ghost" size="sm" onClick={addMore}>+ Find more clips</Btn>
                   <Btn size="sm" disabled={exportQueue.length > 0 || zipping} onClick={downloadAll}>
                     {exportQueue.length ? `Rendering… ${project.clips.length - exportQueue.length + 1}/${project.clips.length}` : zipping ? 'Zipping…' : '⬇ Download all'}
                   </Btn>
                 </div>
+                {refineOpen && (
+                  <Card style={{ padding: 16, marginBottom: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <InstructionsField value={refineText} onChange={setRefineText} rows={3} />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <Btn size="sm" disabled={!refineText.trim() || exportQueue.length > 0} onClick={regenerate}>Regenerate clips</Btn>
+                      <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Replaces the clips below. Uses the transcript you already have, so it's quick. Downloads you've made are kept.</span>
+                    </div>
+                  </Card>
+                )}
                 <div className="lavi-feed" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 18, alignItems: 'start' }}>
                   {project.clips.map((c, i) => (
                     <ClipCard
@@ -449,6 +501,7 @@ export default function ClipGenerator({ mode = 'clips' }) {
             <Label hint="optional">What's this channel about?</Label>
             <input value={settings.context} onChange={e => setSettings(s => ({ ...s, context: e.target.value }))} placeholder="e.g. skincare brand talking to women 25–40" style={inputStyle} />
           </div>
+          {mode !== 'youtube' && <InstructionsField value={settings.instructions} onChange={v => setSettings(s => ({ ...s, instructions: v }))} />}
           {!hasClaudeKey() && (
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5, padding: '10px 12px', borderRadius: 10, background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)' }}>
               Add a Claude key in <a href="/settings" style={{ color: '#D97706', fontWeight: 700 }}>Settings</a> for AI-picked viral moments, hooks and captions. Without it, a simpler offline scorer is used.

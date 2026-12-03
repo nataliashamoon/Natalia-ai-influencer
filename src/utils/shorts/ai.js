@@ -35,26 +35,89 @@ Rules:
 Return JSON only, no prose:
 {"clips":[{"start":number,"end":number,"score":number,"title":"short catchy title","hook":"on-screen hook text, max 8 words, no emojis","reason":"why this will perform, one sentence","caption":"social caption, 1-2 sentences","hashtags":["tag","tag","tag"],"grade":"one of: none, punchy, warm, cool, moody, bright, mono","emphasis":["2-4 single words spoken in the clip worth a zoom punch-in"]}]}`
 
-export async function detectMoments({ segments, duration, count = 8, minLen = 20, maxLen = 60, context = '' }) {
-  if (!segments.length) return evenSplit(duration, count, minLen, maxLen)
-  if (!hasClaudeKey()) return heuristicMoments(segments, count, minLen, maxLen)
+// ── Creator instructions ("include these two lines", "make one about the price") ──
+// With a Claude key the instructions go straight into the prompt. Offline we can
+// only act on exact lines in double quotes: find them in the transcript and make
+// a clip that spans them. Lines we can't find are reported back.
 
-  const prompt = `Video length: ${fmtTime(duration)} (${Math.round(duration)}s).
+export function quotedLines(instructions = '') {
+  return [...instructions.matchAll(/["“”]([^"“”]{3,})["“”]/g)].map(m => m[1].trim()).filter(Boolean)
+}
+
+const norm = t => t.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').split(/\s+/).filter(Boolean)
+
+// Best run of 1–3 consecutive segments containing most of the line's words
+function findLine(segments, line) {
+  const want = norm(line)
+  if (!want.length) return null
+  let best = null
+  for (let i = 0; i < segments.length; i++) {
+    for (let k = 1; k <= 3 && i + k <= segments.length; k++) {
+      const have = new Set(norm(segments.slice(i, i + k).map(s => s.text).join(' ')))
+      const hit = want.filter(w => have.has(w)).length / want.length
+      if (hit >= 0.7 && (!best || hit > best.hit || (hit === best.hit && k < best.k))) best = { hit, k, start: segments[i].start, end: segments[i + k - 1].end }
+    }
+  }
+  return best
+}
+
+// A clip covering every quoted line that was found (padded to at least minLen)
+function instructionClip(segments, duration, lines, minLen) {
+  const found = [], missing = []
+  for (const l of lines) { const f = findLine(segments, l); if (f) found.push(f); else missing.push(l) }
+  if (!found.length) return { clip: null, missing }
+  let start = Math.max(0, Math.min(...found.map(f => f.start)) - 0.3)
+  let end = Math.min(duration, Math.max(...found.map(f => f.end)) + 0.5)
+  const short = Math.max(0, minLen - (end - start))
+  start = Math.max(0, start - short / 2); end = Math.min(duration, end + short / 2)
+  const text = segments.filter(s => s.end > start && s.start < end).map(s => s.text).join(' ').trim()
+  const opening = text.split(/\s+/).slice(0, 7).join(' ')
+  return {
+    missing,
+    clip: {
+      id: Math.random().toString(36).slice(2, 10), start, end, score: 99,
+      title: opening || 'Your requested clip', hook: opening.replace(/[.,]$/, ''),
+      reason: 'Includes the lines you asked for.', offline: !hasClaudeKey(), requested: true,
+      caption: text.slice(0, 200), hashtags: ['fyp', 'viral', 'shorts'], grade: 'punchy', emphasis: [], textForClip: text,
+    },
+  }
+}
+
+const covers = (c, f) => c.start <= f.start + 0.5 && c.end >= f.end - 0.5
+
+// Returns the clips, plus `missing`: quoted lines that couldn't be found in the transcript.
+export async function detectMoments({ segments, duration, count = 8, minLen = 20, maxLen = 60, context = '', instructions = '' }) {
+  if (!segments.length) return Object.assign(evenSplit(duration, count, minLen, maxLen), { missing: quotedLines(instructions) })
+  const lines = quotedLines(instructions)
+  const req = lines.length ? instructionClip(segments, duration, lines, minLen) : { clip: null, missing: [] }
+
+  let clips
+  if (!hasClaudeKey()) {
+    clips = heuristicMoments(segments, count, minLen, maxLen)
+  } else {
+    const prompt = `Video length: ${fmtTime(duration)} (${Math.round(duration)}s).
 Find ${count} clips (fewer if the material is thin), each ${minLen}-${maxLen} seconds.
-${context ? `Creator/brand context: ${context}\n` : ''}
+${context ? `Creator/brand context: ${context}\n` : ''}${instructions.trim() ? `Creator's instructions — follow them; they override the defaults above (a clip may run up to ${maxLen * 2}s if that's what it takes to include lines they ask for):\n${instructions.trim()}\n` : ''}
 Transcript:
 ${transcriptForPrompt(segments)}`
-  const json = await askClaudeJSON({ system: MOMENTS_SYSTEM, prompt, maxTokens: 4000 })
-  const clips = (json.clips || [])
-    .map(c => snapClip(c, segments, duration, minLen, maxLen))
-    .filter(Boolean)
-  return dedupe(clips).sort((a, b) => b.score - a.score).slice(0, count)
+    const json = await askClaudeJSON({ system: MOMENTS_SYSTEM, prompt, maxTokens: 4000 })
+    clips = (json.clips || [])
+      .map(c => snapClip(c, segments, duration, minLen, instructions.trim() ? maxLen * 2 : maxLen))
+      .filter(Boolean)
+  }
+  let out = dedupe(clips).sort((a, b) => b.score - a.score)
+  // Make sure the quoted lines are in a clip: if none already spans them, put ours first.
+  if (req.clip) {
+    const spans = lines.map(l => findLine(segments, l)).filter(Boolean)
+    if (!out.some(c => spans.every(f => covers(c, f)))) out = [req.clip, ...out.filter(c => Math.min(c.end, req.clip.end) <= Math.max(c.start, req.clip.start))]
+  }
+  return Object.assign(out.slice(0, count), { missing: req.missing })
 }
 
 // "Full video": keep the whole upload as one short (e.g. a TikTok that's already
 // the right length) — captions, hook and framing still apply. With a Claude key the
 // title, hook and caption are written for it; otherwise they come from the opening line.
-export async function fullVideoClip({ segments, duration, context = '' }) {
+export async function fullVideoClip({ segments, duration, context = '', instructions = '' }) {
   const first = segments[0]?.text || ''
   const opening = first.split(/\s+/).slice(0, 7).join(' ')
   const base = {
@@ -70,7 +133,7 @@ export async function fullVideoClip({ segments, duration, context = '' }) {
       system: MOMENTS_SYSTEM, maxTokens: 1500,
       prompt: `Video length: ${fmtTime(duration)} (${Math.round(duration)}s).
 Return exactly 1 clip that covers the WHOLE video: start 0, end ${Math.round(duration)}. Write its title, hook, caption, hashtags and emphasis words.
-${context ? `Creator/brand context: ${context}\n` : ''}
+${context ? `Creator/brand context: ${context}\n` : ''}${instructions.trim() ? `Creator's instructions for the title, hook and caption:\n${instructions.trim()}\n` : ''}
 Transcript:
 ${transcriptForPrompt(segments)}`,
     })

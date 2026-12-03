@@ -3,6 +3,7 @@
 // The same drawFrame() powers the live preview and the final export.
 
 import { GRADES } from './ai'
+import { normalizeCuts, outputDuration, sourceToOutput, skipTarget, firstKept } from './segments'
 import { sampleAt } from './reframe'
 
 export const OUT_W = 1080
@@ -30,8 +31,10 @@ export const DEFAULT_OPTIONS = {
 }
 
 // ── Caption grouping ──
-export function buildCaptionGroups(words, start, end, perGroup = 3) {
-  const inClip = words.filter(w => w.end > start && w.start < end)
+// `cuts` (absolute times) drop words spoken inside sections removed in the timeline
+export function buildCaptionGroups(words, start, end, perGroup = 3, cuts = []) {
+  const inCut = w => cuts.some(c => (w.start + w.end) / 2 > c.start && (w.start + w.end) / 2 < c.end)
+  const inClip = words.filter(w => w.end > start && w.start < end && !inCut(w))
   const groups = []
   let cur = []
   for (const w of inClip) {
@@ -109,10 +112,12 @@ function drawVideoLayer(ctx, video, layout, framing, t, zoom) {
 }
 
 // ── Main frame draw ──
-export function drawFrame(ctx, video, { clip, groups, framing, options, t }) {
+// `t` is seconds from clip.start in the source (captions, framing, zoom);
+// `outT`/`outDur` are the edited timeline after cuts (hook, progress bar).
+export function drawFrame(ctx, video, { clip, groups, framing, options, t, outT = t, outDur }) {
   const opts = { ...DEFAULT_OPTIONS, ...options }
   const layout = opts.layout === 'auto' ? (framing?.layout || 'center') : opts.layout
-  const dur = clip.end - clip.start
+  const dur = outDur ?? outputDuration(clip)
 
   // zoom punch-in on emphasized words
   let zoom = 1
@@ -139,7 +144,7 @@ export function drawFrame(ctx, video, { clip, groups, framing, options, t }) {
   }
 
   // Hook
-  if (opts.hook && clip.hook && t < opts.hookSeconds) drawHook(ctx, clip.hook, t, opts.hookSeconds)
+  if (opts.hook && clip.hook && outT < opts.hookSeconds) drawHook(ctx, clip.hook, outT, opts.hookSeconds)
 
   // Handle watermark
   if (opts.handle) {
@@ -156,7 +161,7 @@ export function drawFrame(ctx, video, { clip, groups, framing, options, t }) {
     ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(0, OUT_H - 10, OUT_W, 10)
     const grad = ctx.createLinearGradient(0, 0, OUT_W, 0)
     grad.addColorStop(0, '#EC4899'); grad.addColorStop(1, '#8B5CF6')
-    ctx.fillStyle = grad; ctx.fillRect(0, OUT_H - 10, OUT_W * Math.min(1, t / dur), 10)
+    ctx.fillStyle = grad; ctx.fillRect(0, OUT_H - 10, OUT_W * Math.min(1, outT / dur), 10)
   }
 }
 
@@ -267,7 +272,8 @@ export async function renderClip({ src, clip, words, framing, options, onProgres
   const canvas = document.createElement('canvas')
   canvas.width = OUT_W; canvas.height = OUT_H
   const ctx = canvas.getContext('2d')
-  const groups = buildCaptionGroups(words, clip.start, clip.end, options?.wordsPerLine || 3)
+  const groups = buildCaptionGroups(words, clip.start, clip.end, options?.wordsPerLine || 3, normalizeCuts(clip))
+  const outDur = outputDuration(clip)
 
   // Route audio into the recording only (not the speakers)
   const AC = window.AudioContext || window.webkitAudioContext
@@ -290,9 +296,11 @@ export async function renderClip({ src, clip, words, framing, options, onProgres
   const chunks = []
   rec.ondataavailable = e => { if (e.data?.size) chunks.push(e.data) }
 
-  video.currentTime = clip.start
+  const begin = firstKept(clip)
+  video.currentTime = begin
   await new Promise(r => { video.onseeked = r; setTimeout(r, 3000) })
-  drawFrame(ctx, video, { clip, groups, framing, options, t: 0 })
+  video.onseeked = null
+  drawFrame(ctx, video, { clip, groups, framing, options, t: begin - clip.start, outT: 0, outDur })
 
   const done = new Promise(resolve => { rec.onstop = resolve })
   rec.start(250)
@@ -301,16 +309,33 @@ export async function renderClip({ src, clip, words, framing, options, onProgres
     throw new Error(e.name === 'NotAllowedError' ? 'Your browser blocked playback for this export. Click anywhere on the page, then try again.' : `Couldn't play the video: ${e.message}`)
   }
 
-  const dur = clip.end - clip.start
   await new Promise((resolve, reject) => {
     let raf = null
+    let jumping = false
     const tick = () => {
       raf = null
       if (signal?.aborted) { cleanup(); video.pause(); reject(new Error('CANCELLED')); return }
-      const t = video.currentTime - clip.start
-      drawFrame(ctx, video, { clip, groups, framing, options, t })
-      onProgress?.(Math.min(1, t / dur))
-      if (video.currentTime >= clip.end || video.ended) { cleanup(); video.pause(); resolve(); return }
+      if (jumping) return
+      const src = video.currentTime
+      // Reached a cut: stop recording, jump past it, carry on — no frozen frames
+      const target = skipTarget(clip, src)
+      if (target != null) {
+        if (target >= clip.end - 0.02) { cleanup(); video.pause(); resolve(); return }
+        jumping = true
+        video.pause(); if (rec.state === 'recording') rec.pause()
+        video.addEventListener('seeked', () => {
+          jumping = false
+          if (document.hidden) return // the visibility handler resumes
+          if (rec.state === 'paused') rec.resume()
+          video.play().then(() => { if (!raf) raf = requestAnimationFrame(tick) }, () => {})
+        }, { once: true })
+        video.currentTime = target
+        return
+      }
+      const outT = sourceToOutput(clip, src)
+      drawFrame(ctx, video, { clip, groups, framing, options, t: src - clip.start, outT, outDur })
+      onProgress?.(Math.min(1, outT / outDur))
+      if (src >= clip.end || video.ended) { cleanup(); video.pause(); resolve(); return }
       if (!document.hidden) raf = requestAnimationFrame(tick)
     }
     // A hidden tab only gets ~1 timer tick per second, which records a ~1 fps
@@ -322,6 +347,7 @@ export async function renderClip({ src, clip, words, framing, options, onProgres
         onPausedChange?.(true)
       } else {
         onPausedChange?.(false)
+        if (jumping) return // the pending seek resumes playback
         if (rec.state === 'paused') rec.resume()
         video.play().then(() => { if (!raf) raf = requestAnimationFrame(tick) }, () => {})
       }

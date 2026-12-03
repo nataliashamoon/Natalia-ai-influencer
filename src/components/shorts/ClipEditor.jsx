@@ -1,16 +1,20 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Card, Btn, Label, Segmented, Progress, Toggle, CopyBtn, inputStyle, ScoreBadge, ErrorNote, HiggsfieldNotice, downloadBlob, downloadUrl, slug } from './ui'
 import { CAPTION_STYLES } from '../../utils/shorts/render'
 import { GRADES } from '../../utils/shorts/ai'
 import { fmtTime } from '../../utils/shorts/transcribe'
 import { DUB_LANGUAGES } from '../../utils/shorts/hf'
 import ClipPreview from './ClipPreview'
+import ClipTimeline from './ClipTimeline'
+import { outputDuration } from '../../utils/shorts/segments'
 import { useClipActions, analyzeClipFraming, clipOptions, clipCaption } from './useClipActions'
 
 const LAYOUTS = [['auto', 'Auto'], ['track', 'Follow face'], ['split', 'Split'], ['fit', 'Fit'], ['center', 'Center']]
 
 export default function ClipEditor({ project, clip, srcUrl, onChange, words }) {
   const [playing, setPlaying] = useState(false)
+  const [time, setTime] = useState(clip.start) // preview playhead, source seconds
+  const previewRef = useRef(null)
   const [framingBusy, setFramingBusy] = useState(false)
   const [framingProgress, setFramingProgress] = useState(0)
   const [dubLang, setDubLang] = useState('spa')
@@ -32,13 +36,7 @@ export default function ClipEditor({ project, clip, srcUrl, onChange, words }) {
     return () => { cancelled = true }
   }, [clip.id, clip.start, clip.end, srcUrl, !!clip.framing])
 
-  function nudge(field, d) {
-    const dur = project.duration
-    let { start, end } = clip
-    if (field === 'start') start = Math.max(0, Math.min(end - 3, start + d))
-    else end = Math.min(dur, Math.max(start + 3, end + d))
-    onChange({ ...clip, start, end, framing: null, renderKey: null })
-  }
+  function seek(t) { previewRef.current?.seek(t); setTime(t) }
 
   async function share() {
     setPlaying(false)
@@ -52,7 +50,7 @@ export default function ClipEditor({ project, clip, srcUrl, onChange, words }) {
     <div className="lavi-editor" style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 360px) 1fr', gap: 22, alignItems: 'start' }}>
       {/* Preview */}
       <div style={{ position: 'sticky', top: 'calc(var(--nav-h) + 16px)' }}>
-        <ClipPreview clip={clip} srcUrl={srcUrl} words={words} playing={playing} onPlayingChange={setPlaying}
+        <ClipPreview ref={previewRef} clip={clip} srcUrl={srcUrl} words={words} playing={playing} onPlayingChange={setPlaying} onTime={setTime}
           style={{ borderRadius: 22, boxShadow: 'var(--shadow-lg)' }}
           overlay={framingBusy && (
             <div style={{ position: 'absolute', left: 12, right: 12, bottom: 18, padding: '8px 10px', borderRadius: 10, background: 'rgba(0,0,0,0.6)', color: '#fff', fontSize: 11.5 }}>
@@ -60,7 +58,7 @@ export default function ClipEditor({ project, clip, srcUrl, onChange, words }) {
             </div>
           )} />
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, fontSize: 12.5, color: 'var(--text-secondary)' }}>
-          <span>{fmtTime(clip.start)} – {fmtTime(clip.end)} · {Math.round(clip.end - clip.start)}s</span>
+          <span>{fmtTime(clip.start)} – {fmtTime(clip.end)} · {Math.round(outputDuration(clip))}s</span>
           <span title={clip.framing?.reason}>Layout: <b style={{ color: 'var(--text-primary)' }}>{layoutUsed}</b></span>
         </div>
       </div>
@@ -73,16 +71,8 @@ export default function ClipEditor({ project, clip, srcUrl, onChange, words }) {
             <input value={clip.title} onChange={e => onChange({ ...clip, title: e.target.value })} style={{ ...inputStyle, background: 'transparent', border: 'none', padding: 0, fontSize: 18, fontWeight: 800, letterSpacing: '-0.3px' }} />
           </div>
           {clip.reason && <p style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: 14 }}>{clip.reason}</p>}
-          <Label>Trim</Label>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', width: 38 }}>Start</span>
-            <Btn size="sm" kind="secondary" onClick={() => nudge('start', -1)}>−1s</Btn>
-            <Btn size="sm" kind="secondary" onClick={() => nudge('start', 1)}>+1s</Btn>
-            <span style={{ width: 18 }} />
-            <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', width: 30 }}>End</span>
-            <Btn size="sm" kind="secondary" onClick={() => nudge('end', -1)}>−1s</Btn>
-            <Btn size="sm" kind="secondary" onClick={() => nudge('end', 1)}>+1s</Btn>
-          </div>
+          <Label hint="trim, split and cut">Timeline</Label>
+          <ClipTimeline clip={clip} duration={project.duration} srcUrl={srcUrl} time={time} onSeek={seek} onChange={c => { setPlaying(false); onChange(c) }} />
         </Card>
 
         <Card style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 16 }}>

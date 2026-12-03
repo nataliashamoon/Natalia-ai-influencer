@@ -3,6 +3,7 @@ import { Card, Btn, Progress, CopyBtn, ScoreBadge, ErrorNote, inputStyle, downlo
 import { DUB_LANGUAGES } from '../../utils/shorts/hf'
 import ClipPreview from './ClipPreview'
 import { fmtTime } from '../../utils/shorts/transcribe'
+import { outputDuration } from '../../utils/shorts/segments'
 import { useClipActions, clipCaption } from './useClipActions'
 import { useLibrary } from '../../context/library'
 
@@ -57,7 +58,7 @@ export default function ClipCard({ index, clip, project, srcUrl, playing, onPlay
     setPostNote(true)
   }
 
-  const secs = Math.round(clip.end - clip.start)
+  const secs = Math.round(outputDuration(clip))
   const tags = (clip.hashtags || []).slice(0, 2)
 
   return (

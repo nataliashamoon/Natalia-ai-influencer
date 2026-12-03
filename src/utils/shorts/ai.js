@@ -51,6 +51,33 @@ ${transcriptForPrompt(segments)}`
   return dedupe(clips).sort((a, b) => b.score - a.score).slice(0, count)
 }
 
+// "Full video": keep the whole upload as one short (e.g. a TikTok that's already
+// the right length) — captions, hook and framing still apply. With a Claude key the
+// title, hook and caption are written for it; otherwise they come from the opening line.
+export async function fullVideoClip({ segments, duration, context = '' }) {
+  const first = segments[0]?.text || ''
+  const opening = first.split(/\s+/).slice(0, 7).join(' ')
+  const base = {
+    id: Math.random().toString(36).slice(2, 10),
+    start: 0, end: duration, score: 50,
+    title: opening || 'Full video', hook: opening.replace(/[.,]$/, ''), reason: '', offline: true,
+    caption: first, hashtags: ['fyp', 'viral', 'shorts'], grade: 'punchy', emphasis: [],
+    textForClip: segments.map(s => s.text).join(' ').trim(),
+  }
+  if (!segments.length || !hasClaudeKey()) return [base]
+  try {
+    const json = await askClaudeJSON({
+      system: MOMENTS_SYSTEM, maxTokens: 1500,
+      prompt: `Video length: ${fmtTime(duration)} (${Math.round(duration)}s).
+Return exactly 1 clip that covers the WHOLE video: start 0, end ${Math.round(duration)}. Write its title, hook, caption, hashtags and emphasis words.
+${context ? `Creator/brand context: ${context}\n` : ''}
+Transcript:
+${transcriptForPrompt(segments)}`,
+    })
+    return [snapClip({ ...(json.clips?.[0] || {}), start: 0, end: duration }, segments, duration, 0, Infinity) || base]
+  } catch { return [base] }
+}
+
 function snapClip(c, segments, duration, minLen, maxLen) {
   let start = Math.max(0, Number(c.start) || 0)
   let end = Math.min(duration, Number(c.end) || start + minLen)

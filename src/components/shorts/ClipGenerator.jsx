@@ -7,14 +7,14 @@ import { analyzeClipFraming } from './useClipActions'
 import { zipFiles } from '../../utils/shorts/zip'
 import YouTubeKit from './YouTubeKit'
 import { decodeAudio, transcribeAudio, wordsToSegments, fmtTime } from '../../utils/shorts/transcribe'
-import { detectMoments } from '../../utils/shorts/ai'
+import { detectMoments, fullVideoClip } from '../../utils/shorts/ai'
 import { listProjects, saveProject, getProject, deleteProject, putBlob, getBlob } from '../../utils/shorts/db'
 import { hasClaudeKey } from '../../utils/claudeClient'
 import { useLibrary } from '../../context/library'
 import { signedUrl } from '../../utils/library/storage'
 import CloudClipCard from './CloudClipCard'
 
-const LENGTHS = [['short', '15–30s'], ['mid', '30–60s'], ['long', '60–90s']]
+const LENGTHS = [['short', '15–30s'], ['mid', '30–60s'], ['long', '60–90s'], ['full', 'Full video']]
 const LEN_RANGE = { short: [15, 30], mid: [30, 60], long: [60, 90] }
 const LANGS = [['', 'Auto-detect'], ['en', 'English'], ['es', 'Spanish'], ['pt', 'Portuguese'], ['fr', 'French'], ['de', 'German'], ['it', 'Italian'], ['ar', 'Arabic'], ['hi', 'Hindi'], ['ja', 'Japanese'], ['ko', 'Korean'], ['zh', 'Chinese']]
 
@@ -179,8 +179,12 @@ export default function ClipGenerator({ mode = 'clips' }) {
       let clips = []
       if (mode !== 'youtube') {
         setStage({ step: 3, status: hasClaudeKey() ? 'Claude is scoring every moment…' : 'Scoring moments…', progress: null })
-        const [minLen, maxLen] = LEN_RANGE[settings.length]
-        clips = await detectMoments({ segments, duration: meta.duration, count: settings.count, minLen, maxLen, context: settings.context })
+        if (settings.length === 'full') {
+          clips = await fullVideoClip({ segments, duration: meta.duration, context: settings.context })
+        } else {
+          const [minLen, maxLen] = LEN_RANGE[settings.length]
+          clips = await detectMoments({ segments, duration: meta.duration, count: settings.count, minLen, maxLen, context: settings.context })
+        }
       }
       const sourceKey = `src_${id}`
       let stored = true
@@ -204,7 +208,7 @@ export default function ClipGenerator({ mode = 'clips' }) {
     if (!project) return
     setStage({ step: 3, status: 'Finding more moments…', progress: null })
     try {
-      const [minLen, maxLen] = LEN_RANGE[settings.length]
+      const [minLen, maxLen] = LEN_RANGE[settings.length] || LEN_RANGE.mid // "Full video" has no range; look for regular clips
       const more = await detectMoments({ segments: project.segments, duration: project.duration, count: settings.count + project.clips.length, minLen, maxLen, context: project.context })
       const fresh = more.filter(m => !project.clips.some(c => Math.min(c.end, m.end) - Math.max(c.start, m.start) > 3))
       updateProject({ ...project, clips: [...project.clips, ...fresh] })
@@ -409,13 +413,20 @@ export default function ClipGenerator({ mode = 'clips' }) {
           {mode !== 'youtube' && (
             <>
               <div>
-                <Label hint={`${settings.count}`}>Number of clips</Label>
-                <input type="range" min={3} max={15} value={settings.count} onChange={e => setSettings(s => ({ ...s, count: Number(e.target.value) }))} style={{ width: '100%' }} />
-              </div>
-              <div>
                 <Label>Clip length</Label>
                 <Segmented value={settings.length} onChange={v => setSettings(s => ({ ...s, length: v }))} options={LENGTHS} />
+                {settings.length === 'full' && (
+                  <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 8, lineHeight: 1.5 }}>
+                    Keeps your whole video as one short, with captions, hook and smart framing. Best for TikToks and Reels you've already filmed.
+                  </div>
+                )}
               </div>
+              {settings.length !== 'full' && (
+                <div>
+                  <Label hint={`up to ${settings.count}`}>Number of clips</Label>
+                  <input type="range" min={1} max={15} value={settings.count} onChange={e => setSettings(s => ({ ...s, count: Number(e.target.value) }))} style={{ width: '100%' }} />
+                </div>
+              )}
             </>
           )}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>

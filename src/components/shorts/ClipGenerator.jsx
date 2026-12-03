@@ -364,8 +364,8 @@ export default function ClipGenerator({ mode = 'clips' }) {
                   project={project}
                   clip={editing}
                   srcUrl={srcUrl}
-                  words={project.words}
                   onChange={updateClip}
+                  onProjectChange={updateProject}
                 />
               </div>
             ) : (

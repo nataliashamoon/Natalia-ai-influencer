@@ -1,7 +1,18 @@
 {
   "rewrites": [
-    { "source": "/api/hf/(.*)", "destination": "/api/hfproxy?__hfpath=$1" },
-    { "source": "/((?!api/).*)", "destination": "/index.html" }
+    {
+      "source": "/api/hf/(.*)",
+      "destination": "/api/hfproxy?__hfpath=$1"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/keepalive",
+      "schedule": "0 15 * * *"
+    }
   ]
 }
-

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Card, Btn, Progress, CopyBtn, ScoreBadge, ErrorNote, inputStyle, downloadUrl, slug } from './ui'
 import { DUB_LANGUAGES } from '../../utils/shorts/hf'
 import ClipPreview from './ClipPreview'
+import { fmtTime } from '../../utils/shorts/transcribe'
 import { useClipActions, clipCaption } from './useClipActions'
 
 const UPLOAD_LINKS = [
@@ -71,7 +72,7 @@ export default function ClipCard({ index, clip, project, srcUrl, playing, onPlay
         <div style={{ fontSize: 16, fontWeight: 800, letterSpacing: '-0.3px', lineHeight: 1.3 }}>{clip.title}</div>
         {clip.reason && <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5, marginTop: 4 }}>{clip.reason}</p>}
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-          <Chip>0:{String(secs).padStart(2, '0')}</Chip>
+          <Chip>{fmtTime(secs)}</Chip>
           <Chip>1080×1920</Chip>
           {tags.map(t => <Chip key={t}>#{t}</Chip>)}
         </div>

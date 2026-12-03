@@ -34,3 +34,19 @@ function createStub() {
 }
 
 export const supabase = supabaseEnabled ? createClient(url, key) : createStub()
+
+// Sign-in leaves the page for Supabase → Google. If the Supabase project is down
+// (e.g. paused), that redirect lands on a dead page, so check it first.
+export async function isAuthReachable(timeoutMs = 5000) {
+  if (!supabaseEnabled) return false
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  try {
+    const res = await fetch(`${url}/auth/v1/health`, { headers: { apikey: key }, signal: ctrl.signal })
+    return res.ok
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
